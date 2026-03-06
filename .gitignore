@@ -1,0 +1,7 @@
+node_modules/
+npm-debug.log
+package-lock.json
+skill-research-report-*.md
+skill-research-report-*.json
+.DS_Store
+*.log
