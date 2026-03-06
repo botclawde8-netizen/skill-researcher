@@ -17,6 +17,36 @@ const yaml = require('js-yaml');
 const front = require('front-matter');
 const axios = require('axios');
 
+const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || '';
+
+async function summarizeCapabilities(info) {
+  if (!OPENROUTER_API_KEY) return null;
+  const prompt = `Skill name: ${info.name}
+Description: ${info.description || 'N/A'}
+Commands: ${info.commands && info.commands.length ? info.commands.join('\n') : 'None'}
+
+Provide a concise 2-3 sentence summary focusing on: domain, primary inputs/outputs, and unique features. Avoid marketing fluff.`;
+  try {
+    const resp = await axios.post('https://openrouter.ai/api/v1/chat/completions', {
+      model: process.env.SUMMARIZE_MODEL || 'openrouter/anthropic/claude-3-haiku',
+      messages: [{ role: 'user', content: prompt }],
+      max_tokens: 150,
+      temperature: 0.5
+    }, {
+      headers: {
+        'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
+        'HTTP-Referer': 'https://openclaw.ai',
+        'X-Title': 'Skill Researcher'
+      }
+    });
+    const choice = resp.data.choices && resp.data.choices[0];
+    return (choice && choice.message && choice.message.content) ? choice.message.content.trim() : null;
+  } catch (e) {
+    console.warn(`OpenRouter summarization failed for ${info.name}: ${e.message}`);
+    return null;
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.length < 2 || args[0] !== 'compare') {
@@ -101,7 +131,7 @@ async function main() {
       console.warn(`Failed to parse SKILL.md for ${skill.name}: ${e.message}`);
       attributes = {};
     }
-    const description = (attributes.description || '') + ' ' + (skill.summary || '');
+    const description = (attributes.description || '') + ' ' + (skill.summary || '') + ' ' + (skill.tags ? Object.keys(skill.tags).join(' ') : '');
     if (!isYouTubeRelevantText(description)) {
       console.log(`Skill ${skill.name} not YouTube-relevant; skipping.`);
       // Optionally uninstall if we installed it just to check (tracking for later cleanup also)
@@ -131,9 +161,17 @@ async function main() {
   // 3. Parse manifests (use already-read content if available)
   const results = [];
   for (const skill of relevant) {
-    const info = parseSkillManifest(skill, skill._raw);
+    const info = await parseSkillManifest(skill, skill._raw);
     delete skill._raw;
     if (!info) continue;
+    // LLM capability summary (if OPENROUTER_API_KEY set)
+    if (OPENROUTER_API_KEY) {
+      try {
+        info.capabilitySummary = await summarizeCapabilities(info);
+      } catch (e) {
+        console.warn(`Summarization failed for ${info.name}: ${e.message}`);
+      }
+    }
     if (options.install) {
       const srcInfo = inspectSource(skill);
       info.source = srcInfo;
@@ -211,6 +249,7 @@ async function discoverSkills(category, limit) {
         source: 'clawhub-api',
         repoUrl: item.repository || item.url || `https://clawhub.com/skill/${item.slug}`,
         summary: item.summary || '',
+        tags: item.tags || {},
         stats: item.stats || {}
       }));
     }
@@ -451,6 +490,9 @@ function generateReport(category, results) {
   for (const r of results) {
     md += `### ${r.name}\n\n`;
     md += `**Description**: ${r.description || 'N/A'}\n\n`;
+    if (r.capabilitySummary) {
+      md += `**AI Summary**: ${r.capabilitySummary}\n\n`;
+    }
     if (Array.isArray(r.commands) && r.commands.length) {
       md += `**Commands**:\n`;
       r.commands.forEach(c => {
